@@ -32,8 +32,7 @@
   "author": "Abdou BOUROUBI",
   "license": "MIT",
   "dependencies": {
-    "axios": "^0.21.0",
-    "jose": "^2.0.3",
+    "jose": "^6.2.18",
     "passport-strategy": "^1.0.0"
   },
   "devDependencies": {
@@ -47,6 +46,7 @@
     "eslint-plugin-jsdoc": "^30.7.7",
     "eslint-plugin-prefer-arrow": "^1.2.2",
     "eslint-plugin-react": "^7.21.5",
+    "msw": "^3.0.8",
     "prettier": "^3.10.1",
     "rimraf": "^6.1.4",
     "typescript": "~6.0.3",

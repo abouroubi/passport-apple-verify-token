@@ -2,8 +2,11 @@
  * Module dependencies.
  */
 import { Strategy } from 'passport-strategy';
-import axios, { AxiosRequestConfig, AxiosResponse, AxiosError } from 'axios';
-import * as jose from 'jose';
+import { createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
+
+// Apple's keys are cached for 10 minutes. A token naming a key the cache lacks triggers
+// a refetch, at most every 30 seconds so that made-up key ids cannot flood Apple.
+const APPLE_KEYS_CACHE = { cacheMaxAge: 10 * 60_000, cooldownDuration: 30_000 };
 
 type Options = {
   clientId?: string | string[];
@@ -54,6 +57,7 @@ export class AppleTokenStrategy extends Strategy {
   public appleIdKeysUrl: string;
   public clientId?: string | string[];
   public appleIssuer?: string;
+  private readonly appleKeys: JWTVerifyGetKey;
 
   constructor(options: (() => Options) | Options, verify?: (...args: any[]) => void) {
     super();
@@ -73,6 +77,7 @@ export class AppleTokenStrategy extends Strategy {
 
     this.appleIdKeysUrl = options.appleIdKeysUrl || 'https://appleid.apple.com/auth/keys';
     this.appleIssuer = options.appleIssuer || 'https://appleid.apple.com';
+    this.appleKeys = createRemoteJWKSet(new URL(this.appleIdKeysUrl), APPLE_KEYS_CACHE);
     this.clientId = options.clientId;
 
     this.passReqToCallback = options.passReqToCallback || false;
@@ -122,47 +127,17 @@ export class AppleTokenStrategy extends Strategy {
   }
 
   /**
-   * Verify signature and token fields
-   * To verify the identity token, your app server must:
-   * Verify the JWS E256 signature using the server’s public key
-   *
-   * Verify the nonce for the authentication
-   *
-   * Verify that the iss field contains https://appleid.apple.com
-   *
-   * Verify that the aud field is the developer’s client_id
-   *
-   * Verify that the time is earlier than the exp value of the token
-   *
-   * @param {String} idToken
-   * @api protected
+   * Verifies the id token's signature against Apple's published keys, and its
+   * issuer, audience and expiry, then returns its claims.
    */
-  async verifyAppleToken(idToken: string): Promise<any> {
-    // we configure jose
-    const {
-      JWKS, // JSON Web Key Set (JWKS)
-      JWT, // JSON Web Token (JWT)
-      errors, // errors utilized by jose
-    } = jose;
-    // we request the public keys from apple
-    const axiosResponse = await axios.get(this.appleIdKeysUrl);
-    const appleJWKS = axiosResponse.data;
-
-    // we set the keys on jose
-    const key = jose.JWKS.asKeyStore(appleJWKS);
-
-    try {
-      const verified = jose.JWT.verify(idToken, key, {
-        issuer: this.appleIssuer,
-        audience: this.clientId,
-      });
-
-      if (verified) {
-        return verified;
-      }
-    } catch (e) {
-      throw e;
-    }
+  async verifyAppleToken(idToken: string): Promise<JWTPayload> {
+    const { payload } = await jwtVerify(idToken, this.appleKeys, {
+      issuer: this.appleIssuer,
+      audience: this.clientId,
+      // Apple signs id tokens with RS256 only.
+      algorithms: ['RS256'],
+    });
+    return payload;
   }
 
   /**
