@@ -67,14 +67,21 @@ export function idTokenClaims(overrides: IdTokenClaims = {}): IdTokenClaims {
   };
 }
 
-/** Signs an id token the way Apple does (RS256), by default with the key the fake endpoint publishes. */
+/**
+ * Signs an id token the way Apple does (RS256), by default with the key the fake endpoint
+ * publishes. `rawPayload` replaces the JSON claims with arbitrary text.
+ */
 export function signIdToken(
   overrides: IdTokenClaims = {},
-  { key = 'current', header: headerOverrides = {} }: { key?: SigningKeyName; header?: Record<string, unknown> } = {},
+  {
+    key = 'current',
+    header: headerOverrides = {},
+    rawPayload,
+  }: { key?: SigningKeyName; header?: Record<string, unknown>; rawPayload?: string } = {},
 ): string {
   const signingKey = signingKeys[key];
   const header = base64url(JSON.stringify({ alg: 'RS256', kid: signingKey.kid, ...headerOverrides }));
-  const payload = base64url(JSON.stringify(idTokenClaims(overrides)));
+  const payload = base64url(rawPayload ?? JSON.stringify(idTokenClaims(overrides)));
   const signer = createSign('RSA-SHA256');
   signer.update(`${header}.${payload}`);
   return `${header}.${payload}.${base64url(signer.sign(signingKey.privateKey))}`;

@@ -3,6 +3,7 @@ import { Strategy } from '../src/index.js';
 import type { AppleTokenStrategyOptions, VerifyDone, VerifyFunction, VerifyFunctionWithRequest } from '../src/index.js';
 import {
   APPLE_ISSUER,
+  APPLE_KEYS_URL,
   APPLE_USER_ID,
   CLIENT_ID,
   OTHER_CLIENT_ID,
@@ -111,6 +112,12 @@ describe('Strategy', () => {
       expect(outcome).toEqual({ kind: 'success', user: USER, info: INFO });
     });
 
+    it('accepts a token issued to several audiences when one is allowed', async () => {
+      const { strategy } = createStrategy();
+      const outcome = await runStrategy(strategy, idTokenRequest(signIdToken({ aud: [OTHER_CLIENT_ID, CLIENT_ID] })));
+      expect(outcome).toMatchObject({ kind: 'success' });
+    });
+
     it('accepts a token issued to any client id in the clientId array', async () => {
       const { strategy } = createStrategy({ clientId: [OTHER_CLIENT_ID, CLIENT_ID] });
       const outcome = await runStrategy(strategy, idTokenRequest());
@@ -131,7 +138,7 @@ describe('Strategy', () => {
       appleServer.use(http.get(keysUrl, () => HttpResponse.json({ keys: [] })));
       const { strategy } = createStrategy({ appleIdKeysUrl: keysUrl });
       const outcome = await runStrategy(strategy, idTokenRequest());
-      expect(outcome).toMatchObject({ kind: 'fail', status: 401 });
+      expect(outcome).toEqual({ kind: 'fail', challenge: { message: 'id token signature is invalid' }, status: 401 });
       expect(appleKeyRequests()).toBe(0);
     });
   });
@@ -147,20 +154,135 @@ describe('Strategy', () => {
 
   describe('rejected id tokens', () => {
     it.each([
-      { reason: 'is signed with a key Apple did not publish', token: () => signIdToken({}, { key: 'unpublished' }) },
-      { reason: 'has expired', token: () => signIdToken({ iat: nowInSeconds() - 1200, exp: nowInSeconds() - 600 }) },
-      { reason: 'was issued to another application', token: () => signIdToken({ aud: OTHER_CLIENT_ID }) },
-      { reason: 'was not issued by Apple', token: () => signIdToken({ iss: 'https://accounts.google.com' }) },
+      {
+        reason: 'is signed with a key Apple did not publish',
+        token: () => signIdToken({}, { key: 'unpublished' }),
+        message: 'id token signature is invalid',
+      },
+      {
+        reason: 'names a signing key Apple does not publish',
+        token: () => signIdToken({}, { header: { kid: 'unknown-key' } }),
+        message: 'id token signature is invalid',
+      },
       {
         reason: 'is signed with an algorithm other than RS256',
         token: () => signIdToken({}, { header: { alg: 'RS512' } }),
+        message: 'id token signature is invalid',
       },
-      { reason: 'is not a JWT', token: () => 'not-a-jwt' },
-    ])('fails with 401 without calling verify when the token $reason', async ({ token }) => {
+      {
+        reason: 'has expired',
+        token: () => signIdToken({ iat: nowInSeconds() - 1200, exp: nowInSeconds() - 600 }),
+        message: 'id token has expired',
+      },
+      {
+        reason: 'is not valid yet',
+        token: () => signIdToken({ nbf: nowInSeconds() + 600 }),
+        message: 'id token is not valid yet',
+      },
+      {
+        reason: 'was issued to another application',
+        token: () => signIdToken({ aud: OTHER_CLIENT_ID }),
+        message: 'id token was not issued to an allowed audience',
+      },
+      {
+        reason: 'was not issued by Apple',
+        token: () => signIdToken({ iss: 'https://accounts.google.com' }),
+        message: 'id token was not issued by Apple',
+      },
+      { reason: 'has no expiry', token: () => signIdToken({ exp: undefined }), message: 'id token is malformed' },
+      { reason: 'has no issue time', token: () => signIdToken({ iat: undefined }), message: 'id token is malformed' },
+      {
+        reason: 'has a non-numeric expiry',
+        token: () => signIdToken({ exp: 'tomorrow' }),
+        message: 'id token is malformed',
+      },
+      {
+        reason: 'declares the HS256 algorithm, which would verify against a public key',
+        token: () => signIdToken({}, { header: { alg: 'HS256' } }),
+        message: 'id token signature is invalid',
+      },
+      {
+        reason: 'is unsigned',
+        token: () =>
+          `${signIdToken({}, { header: { alg: 'none' } })
+            .split('.')
+            .slice(0, 2)
+            .join('.')}.`,
+        message: 'id token signature is invalid',
+      },
+      {
+        reason: 'has a header that is not valid base64url JSON',
+        token: () => `%%%.${signIdToken().split('.').slice(1).join('.')}`,
+        message: 'id token is malformed',
+      },
+      {
+        reason: 'is issued to several audiences, none of them allowed',
+        token: () => signIdToken({ aud: [OTHER_CLIENT_ID, 'com.third.app'] }),
+        message: 'id token was not issued to an allowed audience',
+      },
+      { reason: 'is not a JWT', token: () => 'not-a-jwt', message: 'id token is malformed' },
+      {
+        reason: 'has a payload that is not JSON',
+        token: () => signIdToken({}, { rawPayload: 'not json' }),
+        message: 'id token is malformed',
+      },
+      {
+        reason: 'has a payload that does not match its signature',
+        token: () =>
+          `${signIdToken().split('.')[0]}.${Buffer.from('{"sub":"someone"}').toString('base64url')}.${signIdToken().split('.')[2]}`,
+        message: 'id token signature is invalid',
+      },
+    ])('fails with 401 without calling verify when the token $reason', async ({ token, message }) => {
       const { strategy, verify } = createStrategy();
       const outcome = await runStrategy(strategy, idTokenRequest(token()));
-      expect(outcome).toEqual({ kind: 'fail', challenge: { message: expect.any(String) }, status: 401 });
+      expect(outcome).toEqual({ kind: 'fail', challenge: { message }, status: 401 });
       expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('never puts the token or its claims in the failure message', async () => {
+      const { strategy } = createStrategy();
+      const outcome = await runStrategy(strategy, idTokenRequest(signIdToken({ aud: OTHER_CLIENT_ID })));
+      expect(JSON.stringify(outcome)).not.toMatch(/ada@privaterelay|001234|someone-else/);
+    });
+  });
+
+  describe("when Apple's signing keys cannot be fetched", () => {
+    it.each([
+      {
+        failure: 'the key endpoint answers with a server error',
+        response: () => new HttpResponse(null, { status: 500 }),
+      },
+      { failure: 'the key endpoint cannot be reached', response: () => HttpResponse.error() },
+      {
+        failure: 'the key endpoint answers with invalid JSON',
+        response: () => new HttpResponse('<html>', { status: 200 }),
+      },
+      {
+        failure: 'the key endpoint answers with an invalid key set',
+        response: () => HttpResponse.json({ keys: 'none' }),
+      },
+    ])('reports an error instead of failing when $failure', async ({ response }) => {
+      appleServer.use(http.get(APPLE_KEYS_URL, response));
+      const { strategy, verify } = createStrategy();
+      const outcome = await runStrategy(strategy, idTokenRequest());
+      expect(outcome).toEqual({
+        kind: 'error',
+        error: new Error("Could not verify the id token against Apple's signing keys"),
+      });
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it('keeps the underlying error as the cause', async () => {
+      appleServer.use(http.get(APPLE_KEYS_URL, () => new HttpResponse(null, { status: 503 })));
+      const outcome = await runStrategy(createStrategy().strategy, idTokenRequest());
+      expect(outcome).toMatchObject({ kind: 'error', error: { cause: expect.any(Error) } });
+    });
+
+    it('recovers once Apple answers again', async () => {
+      appleServer.use(http.get(APPLE_KEYS_URL, () => new HttpResponse(null, { status: 503 }), { once: true }));
+      const { strategy } = createStrategy();
+      expect(await runStrategy(strategy, idTokenRequest())).toMatchObject({ kind: 'error' });
+      expect(await runStrategy(strategy, idTokenRequest())).toMatchObject({ kind: 'success' });
     });
   });
 
@@ -177,13 +299,6 @@ describe('Strategy', () => {
         challenge: { message: 'token does not identify an Apple account' },
         status: 401,
       });
-      expect(verify).not.toHaveBeenCalled();
-    });
-
-    it.each(['exp', 'iat'])('fails without calling verify when the token has no `%s` claim', async (claim) => {
-      const { strategy, verify } = createStrategy();
-      const outcome = await runStrategy(strategy, idTokenRequest(signIdToken({ [claim]: undefined })));
-      expect(outcome).toMatchObject({ kind: 'fail', status: 401 });
       expect(verify).not.toHaveBeenCalled();
     });
   });

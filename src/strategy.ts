@@ -1,5 +1,5 @@
 import type { IncomingHttpHeaders } from 'node:http';
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { createRemoteJWKSet, errors, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { Strategy } from 'passport-strategy';
 
 // Apple's keys are cached for 10 minutes. A token naming a key the cache lacks triggers
@@ -64,6 +64,8 @@ export interface AppleTokenStrategyOptionsWithRequest extends CommonOptions {
   /** Pass the request to the verify callback as its first argument. */
   passReqToCallback: true;
 }
+
+type TokenCheck = { valid: true; parsedToken: ParsedToken } | { valid: false; message: string };
 
 type StrategyArguments =
   | [options: AppleTokenStrategyOptions, verify: VerifyFunction]
@@ -132,18 +134,20 @@ export class AppleTokenStrategy extends Strategy {
   }
 
   private async authenticateToken(req: TokenRequest, idToken: string): Promise<void> {
-    let parsedToken: ParsedToken | undefined;
+    // Passport ignores authenticate()'s return value, so failing to check the token
+    // against Apple's keys must be reported through this.error().
+    let check: TokenCheck;
     try {
-      parsedToken = await this.verifyAppleToken(idToken);
+      check = await this.checkIdToken(idToken);
     } catch (err) {
-      this.fail({ message: toError(err).message }, 401);
+      this.error(toError(err));
       return;
     }
-    if (!parsedToken) {
-      this.fail({ message: 'token does not identify an Apple account' }, 401);
+    if (!check.valid) {
+      this.fail({ message: check.message }, 401);
       return;
     }
-    this.verifyParsedToken(req, parsedToken);
+    this.verifyParsedToken(req, check.parsedToken);
   }
 
   private verifyParsedToken(req: TokenRequest, parsedToken: ParsedToken): void {
@@ -165,18 +169,28 @@ export class AppleTokenStrategy extends Strategy {
 
   /**
    * Verifies the id token's signature against Apple's published keys, and its
-   * issuer, audience and expiry, then returns its claims, or `undefined` when they
-   * do not identify an Apple account.
+   * issuer, audience and expiry. Throws when Apple's keys cannot be fetched.
    */
-  private async verifyAppleToken(idToken: string): Promise<ParsedToken | undefined> {
-    const { payload } = await jwtVerify(idToken, this.appleKeys, {
-      issuer: this.appleIssuer,
-      audience: this.audience,
-      requiredClaims: ['exp', 'iat'],
-      // Apple signs id tokens with RS256 only.
-      algorithms: ['RS256'],
-    });
-    return isParsedToken(payload) ? { ...payload } : undefined;
+  private async checkIdToken(idToken: string): Promise<TokenCheck> {
+    let payload: JWTPayload;
+    try {
+      ({ payload } = await jwtVerify(idToken, this.appleKeys, {
+        issuer: this.appleIssuer,
+        audience: this.audience,
+        requiredClaims: ['exp', 'iat'],
+        // Apple signs id tokens with RS256 only.
+        algorithms: ['RS256'],
+      }));
+    } catch (err) {
+      const message = idTokenRejectionMessage(err);
+      if (message === undefined) {
+        throw new Error("Could not verify the id token against Apple's signing keys", { cause: err });
+      }
+      return { valid: false, message };
+    }
+    return isParsedToken(payload)
+      ? { valid: true, parsedToken: { ...payload } }
+      : { valid: false, message: 'token does not identify an Apple account' };
   }
 }
 
@@ -224,4 +238,36 @@ function isParsedToken(claims: object): claims is ParsedToken {
 
 function toError(err: unknown): Error {
   return err instanceof Error ? err : new Error(String(err));
+}
+
+// jose fetches Apple's keys while verifying the token, so it raises both token
+// rejections and failures to reach Apple. Only these errors mean the token is bad.
+const MALFORMED = 'id token is malformed';
+const INVALID_SIGNATURE = 'id token signature is invalid';
+
+const TOKEN_REJECTIONS: ReadonlyMap<string, string> = new Map([
+  [errors.JWTExpired.code, 'id token has expired'],
+  [errors.JWSSignatureVerificationFailed.code, INVALID_SIGNATURE],
+  [errors.JWKSNoMatchingKey.code, INVALID_SIGNATURE],
+  [errors.JWKSMultipleMatchingKeys.code, INVALID_SIGNATURE],
+  [errors.JOSEAlgNotAllowed.code, INVALID_SIGNATURE],
+  [errors.JWSInvalid.code, MALFORMED],
+  [errors.JWTInvalid.code, MALFORMED],
+  [errors.JOSENotSupported.code, MALFORMED],
+]);
+
+const CLAIM_REJECTIONS: ReadonlyMap<string, string> = new Map([
+  ['iss', 'id token was not issued by Apple'],
+  ['aud', 'id token was not issued to an allowed audience'],
+  ['nbf', 'id token is not valid yet'],
+  ['exp', MALFORMED],
+  ['iat', MALFORMED],
+]);
+
+/** The failure message for an error that rejects the token, or `undefined` for any other error. */
+function idTokenRejectionMessage(err: unknown): string | undefined {
+  if (err instanceof errors.JWTClaimValidationFailed) {
+    return CLAIM_REJECTIONS.get(err.claim) ?? 'invalid id token';
+  }
+  return err instanceof errors.JOSEError ? TOKEN_REJECTIONS.get(err.code) : undefined;
 }
