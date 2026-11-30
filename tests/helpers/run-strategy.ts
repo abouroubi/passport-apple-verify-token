@@ -39,6 +39,6 @@ export function runStrategy(strategy: AppleTokenStrategy, req: AuthenticateReque
     instance.redirect = (url: string) => reject(new Error(`unexpected redirect to ${url}`));
     instance.pass = () => reject(new Error('unexpected pass'));
 
-    instance.authenticate(req, {});
+    instance.authenticate(req);
   });
 }

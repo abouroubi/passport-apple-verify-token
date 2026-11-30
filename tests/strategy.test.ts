@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Strategy } from '../src/index.js';
+import type { AppleTokenStrategyOptions, VerifyDone, VerifyFunction, VerifyFunctionWithRequest } from '../src/index.js';
 import {
   APPLE_ISSUER,
   APPLE_USER_ID,
@@ -27,12 +28,10 @@ afterAll(() => appleServer.close());
 const USER = { id: '1234' };
 const INFO = { scope: 'read' };
 
-type Options = ConstructorParameters<typeof Strategy>[0];
+const acceptingVerify = () =>
+  vi.fn<VerifyFunction>((_parsedToken, _appleId, done: VerifyDone) => done(null, USER, INFO));
 
-function createStrategy(options: Exclude<Options, () => unknown> = {}) {
-  const verify = vi.fn((_parsedToken: unknown, _appleId: unknown, done: (...args: unknown[]) => void) =>
-    done(null, USER, INFO),
-  );
+function createStrategy(options: Partial<AppleTokenStrategyOptions> = {}, verify = acceptingVerify()) {
   return { strategy: new Strategy({ clientId: CLIENT_ID, ...options }, verify), verify };
 }
 
@@ -43,8 +42,25 @@ describe('Strategy', () => {
     expect(createStrategy().strategy.name).toBe('apple-verify-token');
   });
 
-  it('throws if constructed without a verify callback', () => {
-    expect(() => new Strategy({})).toThrow('AppleVerifyTokenStrategy requires a verify function');
+  describe('construction', () => {
+    it('throws when no verify callback is given', () => {
+      // @ts-expect-error -- JavaScript callers can omit the callback
+      expect(() => new Strategy({ clientId: CLIENT_ID })).toThrow(
+        'AppleVerifyTokenStrategy requires a verify function',
+      );
+    });
+
+    it('throws when called with only a verify callback', () => {
+      // @ts-expect-error -- the options-less signature is not supported
+      expect(() => new Strategy(acceptingVerify())).toThrow(
+        'AppleVerifyTokenStrategy requires an options object with a clientId',
+      );
+    });
+
+    it('throws when no clientId is given', () => {
+      // @ts-expect-error -- JavaScript callers can omit the client id
+      expect(() => new Strategy({}, acceptingVerify())).toThrow('AppleVerifyTokenStrategy requires a clientId');
+    });
   });
 
   describe('valid id tokens', () => {
@@ -127,6 +143,93 @@ describe('Strategy', () => {
       const outcome = await runStrategy(strategy, idTokenRequest(token()));
       expect(outcome).toEqual({ kind: 'fail', challenge: { message: expect.any(String) }, status: 401 });
       expect(verify).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tokens that do not identify an Apple account', () => {
+    it.each([
+      { claims: 'no subject', overrides: { sub: undefined } },
+      { claims: 'an empty subject', overrides: { sub: '' } },
+      { claims: 'a numeric subject', overrides: { sub: 1234 } },
+    ])('fails without calling verify when the token has $claims', async ({ overrides }) => {
+      const { strategy, verify } = createStrategy();
+      const outcome = await runStrategy(strategy, idTokenRequest(signIdToken(overrides)));
+      expect(outcome).toEqual({
+        kind: 'fail',
+        challenge: { message: 'token does not identify an Apple account' },
+        status: 401,
+      });
+      expect(verify).not.toHaveBeenCalled();
+    });
+
+    it.each(['exp', 'iat'])('fails without calling verify when the token has no `%s` claim', async (claim) => {
+      const { strategy, verify } = createStrategy();
+      const outcome = await runStrategy(strategy, idTokenRequest(signIdToken({ [claim]: undefined })));
+      expect(outcome).toMatchObject({ kind: 'fail', status: 401 });
+      expect(verify).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('token values', () => {
+    it.each([
+      { value: 'empty', req: { headers: {}, body: { id_token: '' }, query: { access_token: '' } } },
+      {
+        value: 'not strings, such as repeated query parameters',
+        req: { headers: {}, query: { id_token: [signIdToken(), signIdToken()], access_token: { nested: 'value' } } },
+      },
+    ])('are treated as missing when they are $value', async ({ req }) => {
+      const outcome = await runStrategy(createStrategy().strategy, req);
+      expect(outcome).toEqual({ kind: 'fail', challenge: { message: 'no ID token provided' }, status: 401 });
+    });
+  });
+
+  describe('passReqToCallback', () => {
+    it('passes the request to the verify callback first when true', async () => {
+      const verify = vi.fn<VerifyFunctionWithRequest>((_req, _parsedToken, _appleId, done) => done(null, USER));
+      const strategy = new Strategy({ clientId: CLIENT_ID, passReqToCallback: true }, verify);
+      const req = idTokenRequest();
+      await runStrategy(strategy, req);
+      expect(verify).toHaveBeenCalledWith(
+        req,
+        expect.objectContaining({ sub: APPLE_USER_ID }),
+        APPLE_USER_ID,
+        expect.any(Function),
+      );
+      expect(strategy.passReqToCallback).toBe(true);
+    });
+
+    it('does not pass the request by default', async () => {
+      const { strategy, verify } = createStrategy();
+      await runStrategy(strategy, idTokenRequest());
+      expect(verify).toHaveBeenCalledWith(
+        expect.objectContaining({ sub: APPLE_USER_ID }),
+        APPLE_USER_ID,
+        expect.any(Function),
+      );
+      expect(strategy.passReqToCallback).toBe(false);
+    });
+  });
+
+  describe('verify callback outcomes', () => {
+    it('reports an error passed to done() as an error', async () => {
+      const failure = new Error('database is down');
+      const { strategy } = createStrategy(
+        {},
+        vi.fn<VerifyFunction>((_t, _id, done) => done(failure)),
+      );
+      expect(await runStrategy(strategy, idTokenRequest())).toEqual({ kind: 'error', error: failure });
+    });
+
+    it('fails with 401 and the info passed to done() when no user is returned', async () => {
+      const { strategy } = createStrategy(
+        {},
+        vi.fn<VerifyFunction>((_t, _id, done) => done(null, false, { message: 'account disabled' })),
+      );
+      expect(await runStrategy(strategy, idTokenRequest())).toEqual({
+        kind: 'fail',
+        challenge: { message: 'account disabled' },
+        status: 401,
+      });
     });
   });
 
