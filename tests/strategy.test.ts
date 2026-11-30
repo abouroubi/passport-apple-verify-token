@@ -1,183 +1,61 @@
-import * as chai from 'chai';
+import { describe, expect, it, vi } from 'vitest';
 import { Strategy } from '../src';
+import { runStrategy } from './helpers/run-strategy';
 
-const passport = require('chai-passport-strategy');
+const USER = { id: '1234' };
+const INFO = { scope: 'read' };
+const TOKEN = '123456790-POIHANPRI-KNJYHHKIIH';
 
-const chaiPassport = chai.use(passport);
-const expect = chai.expect;
-
-declare global {
-  namespace Chai {
-    interface ChaiStatic {
-      passport: any;
-    }
-  }
+function createStrategy(clientId: string | string[] = 'DUMMY_CLIENT_ID') {
+  const verify = vi.fn((_parsedToken: unknown, _appleId: unknown, done: (...args: unknown[]) => void) =>
+    done(null, USER, INFO),
+  );
+  const strategy = new Strategy({ clientId }, verify);
+  const verifyAppleToken = vi.spyOn(strategy, 'verifyAppleToken').mockResolvedValue({ sub: 'apple-user' });
+  return { strategy, verify, verifyAppleToken };
 }
 
-describe('Strategy', async () => {
-  const verify = (parsedToken: any, appleId: any, done: (...args: any[]) => void) => {
-    return done(null, { id: '1234' }, { scope: 'read' });
-  };
-
-  const mockVerifyAppleTokenSuccess = async (idToken: string) => {
-    const payload = { sub: 1 };
-    return payload;
-  };
-
-  const mockVerifyAppleTokenNoParsedToken = async (idToken: string) => {
-    throw new Error('Error message');
-  };
-
-  const mockVerifyAppleTokenError = async (idToken: string) => {
-    throw new Error('Error message');
-  };
-
-  const mockToken = '123456790-POIHANPRI-KNJYHHKIIH';
-
-  const strategy = new Strategy(
-    {
-      clientId: 'DUMMY_CLIENT_ID',
-    },
-    verify,
-  );
-
-  strategy.verifyAppleToken = mockVerifyAppleTokenSuccess;
-
-  const strategyWClientIDArray = new Strategy(
-    {
-      clientId: ['DUMMY_CLIENT_ID_1', 'DUMMY_CLIENT_ID_2', 'DUMMY_CLIENT_ID', 'DUMMY_CLIENT_ID_3'],
-    },
-    verify,
-  );
-
-  strategyWClientIDArray.verifyAppleToken = mockVerifyAppleTokenSuccess;
-
-  const strategyNoParsedToken = new Strategy(
-    {
-      clientId: 'DUMMY_CLIENT_ID',
-    },
-    verify,
-  );
-
-  strategyNoParsedToken.verifyAppleToken = mockVerifyAppleTokenNoParsedToken;
-
-  const strategyTokenError = new Strategy(
-    {
-      clientId: 'DUMMY_CLIENT_ID',
-    },
-    verify,
-  );
-
-  strategyTokenError.verifyAppleToken = mockVerifyAppleTokenError;
-
-  it('should be named apple-verify-token', () => {
-    expect(strategy.name).to.equal('apple-verify-token');
+describe('Strategy', () => {
+  it('is named apple-verify-token', () => {
+    expect(createStrategy().strategy.name).toBe('apple-verify-token');
   });
 
-  it('should throw if constructed without a verify callback', () => {
-    expect(() => {
-      const s = new Strategy({});
-    }).to.throw('AppleVerifyTokenStrategy requires a verify function');
+  it('throws if constructed without a verify callback', () => {
+    expect(() => new Strategy({})).toThrow('AppleVerifyTokenStrategy requires a verify function');
   });
 
-  function performValidTokenTest(strategyObject: any, reqFunction: any) {
-    let user: any;
-    let info: any;
-
-    before(done => {
-      chaiPassport.passport
-        .use(strategyObject)
-        .success((u: any, i: any) => {
-          user = u;
-          info = i;
-          done();
-        })
-        .req(reqFunction)
-        .authenticate();
-    });
-
-    it('should supply user', () => {
-      expect(user).to.be.an('object');
-      expect(user.id).to.equal('1234');
-    });
-
-    it('should supply info', () => {
-      expect(info).to.be.an('object');
-      expect(info.scope).to.equal('read');
-    });
-  }
-
-  describe('handling a request with id_token as query parameter', () => {
-    performValidTokenTest(strategy, (req: any) => {
-      req.query = { id_token: mockToken };
-    });
+  it.each([
+    { source: 'id_token as a query parameter', req: { headers: {}, query: { id_token: TOKEN } } },
+    { source: 'access_token as a query parameter', req: { headers: {}, query: { access_token: TOKEN } } },
+    { source: 'id_token as a body parameter', req: { headers: {}, body: { id_token: TOKEN } } },
+    { source: 'access_token as a body parameter', req: { headers: {}, body: { access_token: TOKEN } } },
+    { source: 'a bearer authorization header', req: { headers: { authorization: `Bearer ${TOKEN}` } } },
+  ])('authenticates a token sent as $source', async ({ req }) => {
+    const { strategy, verify, verifyAppleToken } = createStrategy();
+    const outcome = await runStrategy(strategy, req);
+    expect(outcome).toEqual({ kind: 'success', user: USER, info: INFO });
+    expect(verifyAppleToken).toHaveBeenCalledWith(TOKEN);
+    expect(verify).toHaveBeenCalledWith({ sub: 'apple-user' }, 'apple-user', expect.any(Function));
   });
 
-  describe('handling a request with access_token as query parameter', () => {
-    performValidTokenTest(strategy, (req: any) => {
-      req.query = { access_token: mockToken };
-    });
+  it('authenticates when clientId is an array', async () => {
+    const { strategy } = createStrategy(['DUMMY_CLIENT_ID_1', 'DUMMY_CLIENT_ID_2']);
+    const outcome = await runStrategy(strategy, { headers: {}, body: { access_token: TOKEN } });
+    expect(outcome).toEqual({ kind: 'success', user: USER, info: INFO });
   });
 
-  describe('handling a request with id_token as body parameter', () => {
-    performValidTokenTest(strategy, (req: any) => {
-      req.body = { id_token: mockToken };
-    });
+  it('fails with 401 when no token is sent', async () => {
+    const { strategy, verifyAppleToken } = createStrategy();
+    const outcome = await runStrategy(strategy, { headers: {} });
+    expect(outcome).toEqual({ kind: 'fail', challenge: { message: 'no ID token provided' }, status: 401 });
+    expect(verifyAppleToken).not.toHaveBeenCalled();
   });
 
-  describe('handling a request with access_token as body parameter', () => {
-    performValidTokenTest(strategy, (req: any) => {
-      req.body = { access_token: mockToken };
-    });
-  });
-
-  describe('handling a request with bearer token in authorization header', () => {
-    performValidTokenTest(strategy, (req: any) => {
-      req.headers = { authorization: 'Bearer ' + mockToken };
-    });
-  });
-
-  describe('handling a valid request with clientID array in strategy options', () => {
-    performValidTokenTest(strategyWClientIDArray, (req: any) => {
-      req.body = { access_token: mockToken };
-    });
-  });
-
-  // Failing tests
-  function performFailTokenTest(strategyObject: any, reqFunction: any) {
-    let error: any;
-
-    before(done => {
-      chaiPassport.passport
-        .use(strategyObject)
-        .fail((u: any) => {
-          error = u;
-          done();
-        })
-        .req(reqFunction)
-        .authenticate();
-    });
-
-    it('should error object exists', () => {
-      expect(error).to.be.an('object');
-    });
-  }
-
-  describe('handling a request with no id token', () => {
-    performFailTokenTest(strategy, (req: any) => {
-      return;
-    });
-  });
-
-  describe('handling a valid request with error', () => {
-    performFailTokenTest(strategyTokenError, (req: any) => {
-      req.body = { access_token: mockToken };
-    });
-  });
-
-  describe('handling a valid request with no parsed token', () => {
-    performFailTokenTest(strategyNoParsedToken, (req: any) => {
-      req.body = { access_token: mockToken };
-    });
+  it('fails with 401 and the verification message when the token is rejected', async () => {
+    const { strategy, verify, verifyAppleToken } = createStrategy();
+    verifyAppleToken.mockRejectedValue(new Error('Error message'));
+    const outcome = await runStrategy(strategy, { headers: {}, body: { access_token: TOKEN } });
+    expect(outcome).toEqual({ kind: 'fail', challenge: { message: 'Error message' }, status: 401 });
+    expect(verify).not.toHaveBeenCalled();
   });
 });
