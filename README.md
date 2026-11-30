@@ -1,136 +1,114 @@
 # passport-apple-verify-token
 
-![Node.js CI](https://github.com/abouroubi/passport-apple-verify-token/workflows/Node.js%20CI/badge.svg)
-[![npm version](https://badge.fury.io/js/passport-apple-verify-token.svg)](https://badge.fury.io/js/passport-apple-verify-token)
-![License](https://img.shields.io/npm/l/passport-apple-verify-token.svg)
+[![npm version](https://img.shields.io/npm/v/passport-apple-verify-token.svg)](https://www.npmjs.com/package/passport-apple-verify-token)
+[![License](https://img.shields.io/npm/l/passport-apple-verify-token.svg)](LICENSE)
 
+[Passport](https://www.passportjs.org/) strategy that authenticates requests carrying a [Sign in with Apple](https://developer.apple.com/sign-in-with-apple/) **id token**, verified server side against Apple's published signing keys.
 
-[Passport](http://passportjs.org/) strategy for validating [Apple](https://developer.apple.com/documentation/sign_in_with_apple/sign_in_with_apple_rest_api/authenticating_users_with_sign_in_with_apple)
-access tokens using the OAuth 2.0 API.
-
-This module lets you validate SignIn with Apple tokens in your Node.js applications.
-By plugging into Passport, Apple authentication can be easily and
-unobtrusively integrated into any application or framework that supports
-[Connect](http://www.senchalabs.org/connect/)-style middleware, including
-[Express](http://expressjs.com/).
+Use it when a client (an iOS app, an Android or web app using Sign in with Apple JS) signs the user in with Apple and sends the resulting id token to your API.
 
 ## Installation
 
-    $ npm install passport-apple-verify-token
+```bash
+npm install passport-apple-verify-token
+```
+
+Requires Node.js 22.12 or later. The package is an ES module; CommonJS apps can still `require()` it, which Node supports from 22.12.
 
 ## Usage
 
-### Configure Strategy
-
-The SignIn with Apple authentication strategy validates the id_token received from an iOS app. 
-Applications must supply a `verify` callback which accepts the `idToken`
-coming from the user to be authenticated, and then calls the `done` callback
-supplying a `parsedToken` (with all its information in visible form) and the
-`appleId`.
+### Configure the strategy
 
 ```js
-passport.use(new AppleTokenStrategy({
-      clientId: 'apple_client_id', // Specify the CLIENT_ID of the app that accesses the backend
-      // Or, if multiple clients access the backend: [CLIENT_ID_1, CLIENT_ID_2, CLIENT_ID_3]
-      appleIdKeysUrl?: 'https://appleid.apple.com/auth/keys', // OPTIONAL: Specify the url to get Apple auth keys
-      passReqToCallback?: false, // OPTIONAL: Specify if the request is passed to callback
-      appleIssuer?: 'https://appleid.apple.com' // OPTIONAL: the Apple token issuer
+import { Strategy as AppleTokenStrategy } from 'passport-apple-verify-token';
+
+passport.use(
+  new AppleTokenStrategy(
+    {
+      // The client id the tokens are issued to: your app's bundle id, or the
+      // Services ID for Sign in with Apple JS. An array when several clients call your API.
+      clientId: process.env.APPLE_CLIENT_ID,
     },
-    function(token, appleId, done) {
-      User.findOrCreate(..., function (err, user) {
-        done(err, user);
-      });
-    }
-  ));
-```
-
-### Authenticate Requests
-
-Use `passport.authenticate()`, specifying the `'apple-verify-token'` strategy, to authenticate requests.
-
-```js
-app.post('/auth/apple/token',
-  passport.authenticate('apple-verify-token'),
-  function (req, res) {
-    // do something with req.user
-    res.send(req.user? 200 : 401);
-  }
+    (parsedToken, appleId, done) => {
+      User.findOrCreate({ appleId }, (err, user) => done(err, user));
+    },
+  ),
 );
 ```
 
-Or using Sails framework:
+`parsedToken` holds the verified claims of the id token (`sub`, `email`, `email_verified`, `is_private_email`, `nonce`, …). `appleId` is its `sub`, the user's stable Apple id for your developer team.
 
-```javascript
-// api/controllers/AuthController.js
-module.exports = {
-  facebook: function(req, res) {
-    passport.authenticate('apple-verify-token', function(error, user, info) {
-      // do stuff with user
-      res.ok();
-    })(req, res);
-  }
+Apple only sends the user's name to the client, and only the first time they sign in: it is never in the id token. If you need it, have the client send it alongside the token and set `passReqToCallback` to read it.
+
+TypeScript:
+
+```ts
+import { Strategy as AppleTokenStrategy, type VerifyFunction } from 'passport-apple-verify-token';
+
+const verify: VerifyFunction = (parsedToken, appleId, done) => {
+  /* ... */
 };
+passport.use(new AppleTokenStrategy({ clientId: ['com.example.app', 'com.example.web'] }, verify));
 ```
 
-### Client Requests
+#### Options
 
-Clients can send requests to routes that use apple-verify-token authentication using query parms, body, or HTTP headers. Clients will need to transmit the `access_token` that is received from Apple after user logs in.
+| Option              | Description                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `clientId`          | **Required.** The client id tokens must be issued to, or an array of them. The strategy throws at startup if it is empty. |
+| `passReqToCallback` | When `true`, the verify callback receives the request first: `(req, parsedToken, appleId, done)`.                         |
+| `appleIdKeysUrl`    | Where Apple publishes its signing keys. Defaults to `https://appleid.apple.com/auth/keys`.                                |
+| `appleIssuer`       | The issuer tokens must come from. Defaults to `https://appleid.apple.com`.                                                |
 
-#### Sending access_token as a Query parameter
+### Authenticate requests
 
-```
-GET /auth/apple/token?access_token=<TOKEN_HERE>
-```
-
-#### Sending access token as an HTTP header
-
-Clients can choose to send the access token using the Oauth2 Bearer token (RFC 6750) compliant format
-
-```
-GET /resource HTTP/1.1
-Host: server.example.com
-Authorization: Bearer base64_access_token_string
+```js
+app.post('/auth/apple', passport.authenticate('apple-verify-token', { session: false }), (req, res) => {
+  res.json(req.user);
+});
 ```
 
+### Sending the token
 
-#### Sending access token as an HTTP body
+The strategy looks for the id token in this order:
 
-Clients can transmit the access token via the body
+1. `id_token` in the body, query string, headers or route params;
+2. `access_token` in the same places, a name kept for clients of v1;
+3. an `Authorization: Bearer <token>` header.
 
+```http
+POST /auth/apple
+Content-Type: application/json
+
+{ "id_token": "eyJraWQiOiJXNldjT0tC..." }
 ```
-POST /resource HTTP/1.1
-Host: server.example.com
 
-access_token=base64_access_token_string
-```
-  
+With Sign in with Apple JS in `form_post` mode, Apple posts the `id_token` field to your redirect URL as a form, so parse URL-encoded bodies on that route.
+
+### How tokens are verified
+
+The token's RS256 signature is checked against Apple's published keys, along with its issuer, audience and expiry. The keys are fetched on first use and cached for 10 minutes. A token signed with a key the cache does not have triggers an earlier refetch, at most every 30 seconds, so for up to 30 seconds after Apple rotates its keys, tokens signed with the new key can be rejected.
+
+The strategy does not check `nonce`. If your client sends one to Apple, compare it with `parsedToken.nonce` in the verify callback.
+
+A missing or rejected token fails authentication with `401`. If Apple's keys cannot be fetched, the strategy reports an error instead (Passport answers `500`), so an outage is never mistaken for a bad token.
+
+When a token is rejected, the strategy passes Passport an info object whose `message` says why, such as `id token has expired`. It never contains the token or its claims, so it is safe to log, but show end users a generic message.
+
+## Migrating from v1
+
+- **Node.js 22.12 or later** is required.
+- **The package is an ES module.** `import` it, or `require()` it from CommonJS. A CommonJS TypeScript project needs `"module": "nodenext"` (TypeScript 5.8 or later) or `"module": "commonjs"` to compile the import.
+- **`clientId` must hold a client id.** Besides a missing `clientId`, the constructor now rejects an empty string, an empty array, an array of empty strings and non-string values.
+- **Apple outages are errors, not failures.** When Apple's keys cannot be fetched, the strategy calls `error()` (HTTP 500) instead of `fail()` (HTTP 401). An exception thrown by the verify callback is also reported as an error.
+- **Failure messages are fixed strings** such as `id token has expired` and `id token was not issued to an allowed audience`, instead of the underlying library's messages.
+- **Tokens must be complete.** A token without a `sub`, `exp` or `iat` claim, or not signed with RS256, fails authentication.
+- **Types:** `ParsedToken` and `TokenRequest` describe the verified claims and the request; `verify` and `verifyAppleToken` are no longer public.
 
 ## Credits
 
-  - [Abdou BOUROUBI](http://github.com/abouroubi)
-
-
+Created by [Abdou Bouroubi](https://github.com/abouroubi).
 
 ## License
 
-The MIT License (MIT)
-
-Copyright (c) 2020 Abdou Bouroubi
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+[MIT](LICENSE)
