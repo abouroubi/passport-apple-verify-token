@@ -61,6 +61,23 @@ describe('Strategy', () => {
       // @ts-expect-error -- JavaScript callers can omit the client id
       expect(() => new Strategy({}, acceptingVerify())).toThrow('AppleVerifyTokenStrategy requires a clientId');
     });
+
+    it.each([
+      { clientId: '', label: 'an empty string' },
+      { clientId: [], label: 'an empty array' },
+      { clientId: ['', ''], label: 'an array of empty strings' },
+      { clientId: 1234, label: 'not a string' },
+    ])('throws when the clientId is $label', ({ clientId }) => {
+      // @ts-expect-error -- JavaScript callers can pass any value
+      expect(() => new Strategy({ clientId }, acceptingVerify())).toThrow(
+        'AppleVerifyTokenStrategy requires a clientId',
+      );
+    });
+
+    it('ignores empty entries in a clientId array', async () => {
+      const { strategy } = createStrategy({ clientId: ['', CLIENT_ID] });
+      expect(await runStrategy(strategy, idTokenRequest())).toMatchObject({ kind: 'success' });
+    });
   });
 
   describe('valid id tokens', () => {

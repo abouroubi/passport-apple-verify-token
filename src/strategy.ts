@@ -87,6 +87,7 @@ export class AppleTokenStrategy extends Strategy {
   public readonly appleIdKeysUrl: string;
   public readonly appleIssuer: string;
   public readonly passReqToCallback: boolean;
+  private readonly audience: string[];
   private readonly verify: VerifyFunctionWithRequest;
   private readonly appleKeys: JWTVerifyGetKey;
 
@@ -102,7 +103,8 @@ export class AppleTokenStrategy extends Strategy {
     if (typeof verify !== 'function') {
       throw new Error('AppleVerifyTokenStrategy requires a verify function');
     }
-    if (!options.clientId) {
+    const audience = toList(options.clientId);
+    if (audience.length === 0) {
       throw new Error('AppleVerifyTokenStrategy requires a clientId');
     }
 
@@ -114,6 +116,7 @@ export class AppleTokenStrategy extends Strategy {
     }
     this.passReqToCallback = options.passReqToCallback === true;
     this.clientId = options.clientId;
+    this.audience = audience;
     this.appleIdKeysUrl = options.appleIdKeysUrl || 'https://appleid.apple.com/auth/keys';
     this.appleIssuer = options.appleIssuer || 'https://appleid.apple.com';
     this.appleKeys = createRemoteJWKSet(new URL(this.appleIdKeysUrl), APPLE_KEYS_CACHE);
@@ -153,7 +156,7 @@ export class AppleTokenStrategy extends Strategy {
   private async verifyAppleToken(idToken: string): Promise<ParsedToken | undefined> {
     const { payload } = await jwtVerify(idToken, this.appleKeys, {
       issuer: this.appleIssuer,
-      audience: this.clientId,
+      audience: this.audience,
       requiredClaims: ['exp', 'iat'],
       // Apple signs id tokens with RS256 only.
       algorithms: ['RS256'],
@@ -184,6 +187,12 @@ function readTokenParam(req: TokenRequest, name: string): string | undefined {
 function readBearerToken(headers: IncomingHttpHeaders): string | undefined {
   const parts = headers.authorization?.split(' ');
   return parts?.length === 2 && parts[0] === 'Bearer' ? parts[1] : undefined;
+}
+
+/** The non-empty strings in a client id option, which JavaScript callers may pass in any shape. */
+function toList(value: unknown): string[] {
+  const values: unknown[] = Array.isArray(value) ? value : [value];
+  return values.filter((item): item is string => typeof item === 'string' && item !== '');
 }
 
 function passesRequest(
