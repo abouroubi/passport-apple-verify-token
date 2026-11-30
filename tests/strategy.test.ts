@@ -15,7 +15,8 @@ import {
   resetFakeApple,
   signIdToken,
 } from './helpers/fake-apple.js';
-import { runStrategy } from './helpers/run-strategy.js';
+import { captureProcessErrors } from './helpers/capture-process-errors.js';
+import { collectOutcomes, runStrategy } from './helpers/run-strategy.js';
 
 beforeAll(() => appleServer.listen({ onUnhandledFrame: 'error' }));
 afterEach(() => {
@@ -246,6 +247,211 @@ describe('Strategy', () => {
         kind: 'fail',
         challenge: { message: 'account disabled' },
         status: 401,
+      });
+    });
+
+    it('reports an exception thrown by the verify callback as a single error', async () => {
+      const failure = new Error('bug in verify');
+      const { strategy } = createStrategy(
+        {},
+        vi.fn<VerifyFunction>(() => {
+          throw failure;
+        }),
+      );
+      const outcome = await runStrategy(strategy, idTokenRequest());
+      expect(outcome).toEqual({ kind: 'error', error: failure });
+    });
+
+    it('wraps a non-Error thrown by the verify callback in an Error', async () => {
+      const { strategy } = createStrategy(
+        {},
+        vi.fn<VerifyFunction>(() => {
+          // eslint-disable-next-line @typescript-eslint/only-throw-error -- simulating careless user code
+          throw 'plain string';
+        }),
+      );
+      const outcome = await runStrategy(strategy, idTokenRequest());
+      expect(outcome).toEqual({ kind: 'error', error: new Error('plain string') });
+    });
+
+    describe('when done() is called more than once', () => {
+      it('reports each done() call to Passport, as other Passport strategies do', async () => {
+        const { strategy } = createStrategy(
+          {},
+          vi.fn<VerifyFunction>((_t, _id, done) => {
+            done(null, USER, INFO);
+            done(null, false, { message: 'second call' });
+          }),
+        );
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 2 }),
+        );
+        expect(result).toEqual([
+          { kind: 'success', user: USER, info: INFO },
+          { kind: 'fail', challenge: { message: 'second call' }, status: 401 },
+        ]);
+        expect(processErrors).toEqual([]);
+      });
+
+      it('reports a done() call made after the first outcome on a later tick', async () => {
+        const { strategy } = createStrategy(
+          {},
+          vi.fn<VerifyFunction>((_t, _id, done) => {
+            done(null, USER, INFO);
+            setImmediate(() => done(null, false));
+          }),
+        );
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 2 }),
+        );
+        expect(result).toEqual([
+          { kind: 'success', user: USER, info: INFO },
+          { kind: 'fail', challenge: undefined, status: 401 },
+        ]);
+        expect(processErrors).toEqual([]);
+      });
+
+      it('reports an exception thrown after done() as an error', async () => {
+        const lateFailure = new Error('bug after done');
+        const { strategy } = createStrategy(
+          {},
+          vi.fn<VerifyFunction>((_t, _id, done) => {
+            done(null, USER, INFO);
+            throw lateFailure;
+          }),
+        );
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 2 }),
+        );
+        expect(result).toEqual([
+          { kind: 'success', user: USER, info: INFO },
+          { kind: 'error', error: lateFailure },
+        ]);
+        expect(processErrors).toEqual([]);
+      });
+
+      // The shape of the verify callback @nestjs/passport builds around a strategy's
+      // validate(): it awaits validate() and then calls done() with its return value,
+      // even when validate() already called done() itself.
+      const wrapLikeNestJs =
+        (validate: (...params: Parameters<VerifyFunction>) => unknown): VerifyFunction =>
+        (parsedToken, appleId, done) => {
+          void (async () => {
+            try {
+              done(null, await validate(parsedToken, appleId, done));
+            } catch (err) {
+              done(err instanceof Error ? err : new Error(String(err)), null);
+            }
+          })();
+        };
+
+      it('never throws into a wrapper that calls done() again after verify did', async () => {
+        const { strategy } = createStrategy(
+          {},
+          vi.fn<VerifyFunction>(
+            wrapLikeNestJs((_t, _id, done) => {
+              done(null, USER, INFO);
+            }),
+          ),
+        );
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 2 }),
+        );
+        expect(result).toEqual([
+          { kind: 'success', user: USER, info: INFO },
+          { kind: 'fail', challenge: undefined, status: 401 },
+        ]);
+        expect(processErrors).toEqual([]);
+      });
+
+      it('reports an error passed to done(), then the done() call the wrapper makes', async () => {
+        const failure = new Error('database is down');
+        const { strategy } = createStrategy(
+          {},
+          vi.fn<VerifyFunction>(
+            wrapLikeNestJs((_t, _id, done) => {
+              done(failure);
+            }),
+          ),
+        );
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 2 }),
+        );
+        expect(result).toEqual([
+          { kind: 'error', error: failure },
+          { kind: 'fail', challenge: undefined, status: 401 },
+        ]);
+        expect(processErrors).toEqual([]);
+      });
+
+      it('reports a single outcome when the wrapped verify returns the user instead of calling done()', async () => {
+        const { strategy } = createStrategy({}, vi.fn<VerifyFunction>(wrapLikeNestJs(() => USER)));
+        const outcome = await runStrategy(strategy, idTokenRequest());
+        expect(outcome).toEqual({ kind: 'success', user: USER, info: undefined });
+      });
+    });
+
+    describe('when an exception escapes after an outcome', () => {
+      const throwingOnFirst = (failure: Error) => {
+        let thrown = false;
+        return () => {
+          if (!thrown) {
+            thrown = true;
+            throw failure;
+          }
+        };
+      };
+
+      it('reports an exception thrown while reporting a done() call as an error, as passport-local does', async () => {
+        const downstreamFailure = new Error('route handler failed');
+        const { strategy } = createStrategy();
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 2, onOutcome: throwingOnFirst(downstreamFailure) }),
+        );
+        expect(result).toEqual([
+          { kind: 'success', user: USER, info: INFO },
+          { kind: 'error', error: downstreamFailure },
+        ]);
+        expect(processErrors).toEqual([]);
+      });
+
+      it('throws an exception raised while failing a missing token to the caller of authenticate(), as passport-local does', async () => {
+        const downstreamFailure = new Error('failure handler failed');
+        const { strategy } = createStrategy();
+        await expect(
+          collectOutcomes(strategy, { headers: {} }, { expected: 1, onOutcome: throwingOnFirst(downstreamFailure) }),
+        ).rejects.toBe(downstreamFailure);
+      });
+
+      it('leaves an exception thrown while failing a rejected token unhandled, without reporting an error', async () => {
+        const downstreamFailure = new Error('failure handler failed');
+        const { strategy } = createStrategy();
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(signIdToken({}, { key: 'unpublished' })), {
+            expected: 1,
+            onOutcome: throwingOnFirst(downstreamFailure),
+          }),
+        );
+        expect(result).toMatchObject([{ kind: 'fail', status: 401 }]);
+        expect(processErrors).toEqual([downstreamFailure]);
+      });
+
+      it('leaves a rejection from an async verify callback unhandled, as other Passport strategies do', async () => {
+        const lateFailure = new Error('bug after done');
+        // A plain function rather than vi.fn(): a mock subscribes to the promise it returns,
+        // which would mark the rejection as handled.
+        // eslint-disable-next-line @typescript-eslint/no-misused-promises -- simulating careless user code
+        const asyncVerify: VerifyFunction = async (_t, _id, done) => {
+          done(null, USER, INFO);
+          await Promise.resolve();
+          throw lateFailure;
+        };
+        const strategy = new Strategy({ clientId: CLIENT_ID }, asyncVerify);
+        const { result, processErrors } = await captureProcessErrors(() =>
+          collectOutcomes(strategy, idTokenRequest(), { expected: 1 }),
+        );
+        expect(result).toEqual([{ kind: 'success', user: USER, info: INFO }]);
+        expect(processErrors).toEqual([lateFailure]);
       });
     });
   });

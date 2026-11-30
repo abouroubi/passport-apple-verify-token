@@ -128,24 +128,39 @@ export class AppleTokenStrategy extends Strategy {
       this.fail({ message: 'no ID token provided' }, 401);
       return;
     }
+    void this.authenticateToken(req, idToken);
+  }
 
-    this.verifyAppleToken(idToken)
-      .then((parsedToken) => {
-        if (!parsedToken) {
-          this.fail({ message: 'token does not identify an Apple account' }, 401);
-          return;
-        }
-        this.verify(req, parsedToken, parsedToken.sub, (error, user, info) => {
-          if (error) {
-            this.error(error);
-          } else if (!user) {
-            this.fail(info, 401);
-          } else {
-            this.success(user, info);
-          }
-        });
-      })
-      .catch((error: unknown) => this.fail({ message: toError(error).message }, 401));
+  private async authenticateToken(req: TokenRequest, idToken: string): Promise<void> {
+    let parsedToken: ParsedToken | undefined;
+    try {
+      parsedToken = await this.verifyAppleToken(idToken);
+    } catch (err) {
+      this.fail({ message: toError(err).message }, 401);
+      return;
+    }
+    if (!parsedToken) {
+      this.fail({ message: 'token does not identify an Apple account' }, 401);
+      return;
+    }
+    this.verifyParsedToken(req, parsedToken);
+  }
+
+  private verifyParsedToken(req: TokenRequest, parsedToken: ParsedToken): void {
+    const verified: VerifyDone = (error, user, info) => {
+      if (error) {
+        this.error(error);
+      } else if (!user) {
+        this.fail(info, 401);
+      } else {
+        this.success(user, info);
+      }
+    };
+    try {
+      this.verify(req, parsedToken, parsedToken.sub, verified);
+    } catch (err) {
+      this.error(toError(err));
+    }
   }
 
   /**
