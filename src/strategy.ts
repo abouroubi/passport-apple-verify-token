@@ -213,9 +213,9 @@ function readTokenParam(req: TokenRequest, name: string): string | undefined {
   return undefined;
 }
 
+/** The auth scheme is case-insensitive (RFC 9110 §11.1). */
 function readBearerToken(headers: IncomingHttpHeaders): string | undefined {
-  const parts = headers.authorization?.split(' ');
-  return parts?.length === 2 && parts[0] === 'Bearer' ? parts[1] : undefined;
+  return /^Bearer +(\S+)$/i.exec(headers.authorization?.trim() ?? '')?.[1];
 }
 
 /** The non-empty strings in a client id option, which JavaScript callers may pass in any shape. */

@@ -303,6 +303,39 @@ describe('Strategy', () => {
     });
   });
 
+  describe('the Authorization header', () => {
+    it.each(['Bearer', 'bearer', 'BEARER'])('accepts the `%s` scheme, which is case-insensitive', async (scheme) => {
+      const outcome = await runStrategy(createStrategy().strategy, {
+        headers: { authorization: `${scheme} ${signIdToken()}` },
+      });
+      expect(outcome).toMatchObject({ kind: 'success' });
+    });
+
+    it('tolerates extra whitespace around the Bearer credentials', async () => {
+      const outcome = await runStrategy(createStrategy().strategy, {
+        headers: { authorization: `  Bearer   ${signIdToken()}  ` },
+      });
+      expect(outcome).toMatchObject({ kind: 'success' });
+    });
+
+    it('prefers an `id_token` parameter over the Bearer header', async () => {
+      const { strategy, verify } = createStrategy();
+      await runStrategy(strategy, {
+        headers: { authorization: `Bearer ${signIdToken({ sub: 'from-header' })}` },
+        body: { id_token: signIdToken({ sub: 'from-body' }) },
+      });
+      expect(verify).toHaveBeenCalledWith(expect.anything(), 'from-body', expect.any(Function));
+    });
+
+    it.each(['Bearer', 'Bearer ', 'Bearer a b', 'Basic dXNlcjpwYXNz', 'Token abc'])(
+      'treats `%s` as no token',
+      async (authorization) => {
+        const outcome = await runStrategy(createStrategy().strategy, { headers: { authorization } });
+        expect(outcome).toEqual({ kind: 'fail', challenge: { message: 'no ID token provided' }, status: 401 });
+      },
+    );
+  });
+
   describe('token values', () => {
     it.each([
       { value: 'empty', req: { headers: {}, body: { id_token: '' }, query: { access_token: '' } } },
