@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { Strategy } from '../src';
+import { Strategy } from '../src/index.js';
 import {
   APPLE_ISSUER,
   APPLE_USER_ID,
@@ -13,8 +13,8 @@ import {
   publishNextKey,
   resetFakeApple,
   signIdToken,
-} from './helpers/fake-apple';
-import { runStrategy } from './helpers/run-strategy';
+} from './helpers/fake-apple.js';
+import { runStrategy } from './helpers/run-strategy.js';
 
 beforeAll(() => appleServer.listen({ onUnhandledFrame: 'error' }));
 afterEach(() => {

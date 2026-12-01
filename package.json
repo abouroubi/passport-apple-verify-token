@@ -16,7 +16,8 @@
     "format:check": "prettier --check \"**/*.{ts,mts,json}\"",
     "typecheck": "tsc --noEmit",
     "prepublishOnly": "npm run clean && npm run build",
-    "format": "prettier --write \"**/*.{ts,mts,json}\""
+    "format": "prettier --write \"**/*.{ts,mts,json}\"",
+    "test:package": "scripts/check-package.sh"
   },
   "keywords": [
     "passport",
@@ -32,12 +33,12 @@
   "author": "Abdou BOUROUBI",
   "license": "MIT",
   "dependencies": {
+    "@types/passport-strategy": "^0.2.38",
     "jose": "^6.2.18",
     "passport-strategy": "^1.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
-    "@types/passport-strategy": "^0.2.35",
     "@typescript-eslint/eslint-plugin": "^4.7.0",
     "@typescript-eslint/parser": "^4.7.0",
     "@vitest/coverage-v8": "^5.1.2",
@@ -54,5 +55,12 @@
   },
   "engines": {
     "node": ">=22.12"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
   }
 }

@@ -1,4 +1,4 @@
-import type { AppleTokenStrategy } from '../../src/strategy';
+import type { AppleTokenStrategy } from '../../src/strategy.js';
 
 export type StrategyOutcome =
   | { kind: 'success'; user: unknown; info: unknown }
