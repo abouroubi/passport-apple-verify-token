@@ -1,6 +1,6 @@
 {
   "name": "passport-apple-verify-token",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "description": "Passport strategy that verifies Sign in with Apple id tokens server side against Apple's published signing keys, for iOS, Android and web apps.",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
