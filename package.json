@@ -1,7 +1,7 @@
 {
   "name": "passport-apple-verify-token",
   "version": "1.1.1",
-  "description": "Sign In with Apple Token strategy for Passport, let's you validate the user token server side, usefull for mobile app SignIn with Apple authentication for example. The validation is done by using the public AppleID authentication keys.",
+  "description": "Passport strategy that verifies Sign in with Apple id tokens server side against Apple's published signing keys, for iOS, Android and web apps.",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
   "files": [
@@ -9,18 +9,25 @@
   ],
   "scripts": {
     "clean": "rimraf lib",
-    "test": "mocha -r ts-node/register tests/**/*.test.ts --reporter mocha-junit-reporter --reporter-options mochaFile=./TEST-RESULTS.xml",
-    "cover": "nyc -r lcov -e .ts -x \"*.test.ts\" mocha -r ts-node/register tests/**/*.test.ts && nyc report",
-    "lint": "eslint -c .eslintrc.js --ext .ts src",
-    "build": "tsc",
-    "prepare": "npm run clean && npm run build"
+    "test": "vitest run",
+    "cover": "vitest run --coverage",
+    "lint": "eslint .",
+    "build": "tsc -p tsconfig.build.json",
+    "format:check": "prettier --check \"**/*.{ts,mts,mjs,json}\"",
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run clean && npm run build",
+    "format": "prettier --write \"**/*.{ts,mts,mjs,json}\"",
+    "test:package": "scripts/check-package.sh"
   },
   "keywords": [
     "passport",
     "appleid",
     "token",
     "authentication",
-    "nodejs"
+    "nodejs",
+    "apple",
+    "sign-in-with-apple",
+    "id-token"
   ],
   "repository": {
     "type": "git",
@@ -29,30 +36,31 @@
   "author": "Abdou BOUROUBI",
   "license": "MIT",
   "dependencies": {
-    "axios": "^0.21.0",
-    "jose": "^2.0.3",
+    "@types/passport-strategy": "^0.2.38",
+    "jose": "^6.2.18",
     "passport-strategy": "^1.0.0"
   },
   "devDependencies": {
-    "@types/chai": "^4.2.13",
-    "@types/mocha": "^8.0.3",
-    "@types/node": "^14.14.6",
-    "@types/passport-strategy": "^0.2.35",
-    "@typescript-eslint/eslint-plugin": "^4.7.0",
-    "@typescript-eslint/parser": "^4.7.0",
-    "chai": "^4.2.0",
-    "chai-passport-strategy": "^1.0.1",
-    "eslint": "^7.13.0",
-    "eslint-config-prettier": "^6.15.0",
-    "eslint-plugin-jsdoc": "^30.7.7",
-    "eslint-plugin-prefer-arrow": "^1.2.2",
-    "eslint-plugin-react": "^7.21.5",
-    "mocha": "^8.2.1",
-    "mocha-junit-reporter": "^2.0.0",
-    "nyc": "^15.1.0",
-    "prettier": "^2.1.2",
-    "rimraf": "^3.0.2",
-    "ts-node": "^9.0.0",
-    "typescript": "^4.0.5"
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
+    "eslint-config-prettier": "^10.1.9",
+    "msw": "^3.0.8",
+    "prettier": "^3.10.1",
+    "rimraf": "^6.1.4",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    }
   }
 }
